@@ -60,6 +60,15 @@ namespace MusikArchivApp
                 .Where(i => host.Group4InstrumentNames.Contains(i.Instrument.Name));
         }
 
+        private void ToggleAllInstruments_Click(object sender, RoutedEventArgs e)
+        {
+            bool anySelected = host.InstrumentSelections.Any(i => i.IsSelected);
+            foreach (var selection in host.InstrumentSelections)
+            {
+                selection.IsSelected = !anySelected;
+            }
+        }
+
         private void RefreshBesetzungView()
         {
             Group1List.ItemsSource = SelectedInstrumentNames(host.Group1InstrumentNames);

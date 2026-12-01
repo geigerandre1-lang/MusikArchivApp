@@ -232,6 +232,11 @@
 
                 <!-- Besetzung in vier benannten Gruppen -->
                 <GroupBox Grid.Row="1" Grid.Column="1" Header="Besetzung" Margin="0,0,0,0">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                            <Button Content="Alle Instrumente an/aus" Padding="8,2" FontSize="11"
+                                    Click="ToggleAllInstruments_Click" ToolTip="Alle Instrumente in allen Gruppen auswählen oder abwählen" />
+                        </StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" MinWidth="120" />
@@ -308,6 +313,7 @@
                             </ScrollViewer>
                         </DockPanel>
                     </Grid>
+                    </DockPanel>
                 </GroupBox>
 
                 <!-- Buttons für Editor -->

@@ -19,7 +19,10 @@ namespace MusikArchivApp
     {
         private readonly Piece piece;
         private readonly SheetMusicRepository sheetRepository;
-        private readonly IReadOnlyList<Instrument> pieceInstruments;
+        private readonly PieceRepository pieceRepository;
+        private List<Instrument> allInstruments;
+        private readonly HashSet<long> preferredInstrumentIds;
+        private IReadOnlyDictionary<string, int> groupAssignments;
         private readonly ObservableCollection<SheetFile> files = new();
         private readonly List<SheetAssignmentOption> assignmentOptions = new();
         private readonly string pdfPreviewHost;
@@ -31,13 +34,17 @@ namespace MusikArchivApp
         public SheetMusicWindow(
             Piece piece,
             SheetMusicRepository sheetRepository,
+            PieceRepository pieceRepository,
             IEnumerable<Instrument> allInstruments,
-            IEnumerable<long> pieceInstrumentIds)
+            IEnumerable<long> pieceInstrumentIds,
+            IReadOnlyDictionary<string, int>? groupAssignments = null)
         {
             this.piece = piece;
             this.sheetRepository = sheetRepository;
-            var idSet = pieceInstrumentIds.ToHashSet();
-            pieceInstruments = allInstruments.Where(i => idSet.Contains(i.Id)).OrderBy(i => i.Name).ToList();
+            this.pieceRepository = pieceRepository;
+            this.allInstruments = allInstruments.OrderBy(i => i.Name).ToList();
+            preferredInstrumentIds = pieceInstrumentIds.ToHashSet();
+            this.groupAssignments = groupAssignments ?? new Dictionary<string, int>();
             pdfPreviewHost = $"noten-piece-{piece.Id}.local";
 
             InitializeComponent();
@@ -47,7 +54,7 @@ namespace MusikArchivApp
             PathText.Text = piece.FolderPath ?? SheetMusicPaths.BuildLogicalPath(piece);
 
             FilesListBox.ItemsSource = files;
-            BuildAssignmentOptions(allInstruments);
+            BuildAssignmentOptions(this.allInstruments);
             AssignmentComboBox.ItemsSource = assignmentOptions;
             AssignmentComboBox.SelectedIndex = 0;
         }
@@ -142,10 +149,38 @@ namespace MusikArchivApp
             await ImportFilesAsync(dialog.FileNames).ConfigureAwait(true);
         }
 
+        private async Task RefreshInstrumentsAsync()
+        {
+            allInstruments = (await pieceRepository.GetAllInstrumentsAsync().ConfigureAwait(true))
+                .OrderBy(i => i.Name)
+                .ToList();
+            groupAssignments = await pieceRepository.GetGroupAssignmentsAsync().ConfigureAwait(true);
+
+            var (_, pieceInstrumentIds) = await pieceRepository.GetPieceWithInstrumentsAsync(piece.Id)
+                .ConfigureAwait(true);
+            foreach (var id in pieceInstrumentIds)
+            {
+                preferredInstrumentIds.Add(id);
+            }
+
+            BuildAssignmentOptions(allInstruments);
+            var selected = AssignmentComboBox.SelectedItem as SheetAssignmentOption;
+            AssignmentComboBox.ItemsSource = null;
+            AssignmentComboBox.ItemsSource = assignmentOptions;
+            AssignmentComboBox.SelectedItem = selected != null
+                ? assignmentOptions.FirstOrDefault(o =>
+                    o.InstrumentId == selected.InstrumentId
+                    && o.InstrumentGroupId == selected.InstrumentGroupId)
+                  ?? assignmentOptions.FirstOrDefault()
+                : assignmentOptions.FirstOrDefault();
+        }
+
         private async Task ImportFilesAsync(IEnumerable<string> filePaths)
         {
             try
             {
+                await RefreshInstrumentsAsync().ConfigureAwait(true);
+
                 foreach (var filePath in filePaths)
                 {
                     if (!SheetMusicPaths.IsSupportedExtension(filePath) || !File.Exists(filePath))
@@ -153,7 +188,13 @@ namespace MusikArchivApp
                         continue;
                     }
 
-                    var dialog = new SheetImportAssignmentDialog(piece, filePath, pieceInstruments)
+                    // Full dynamic catalog: later-created instruments appear immediately.
+                    var dialog = new SheetImportAssignmentDialog(
+                        piece,
+                        filePath,
+                        allInstruments,
+                        groupAssignments,
+                        preferredInstrumentIds)
                     {
                         Owner = this
                     };
@@ -170,7 +211,9 @@ namespace MusikArchivApp
                             filePath,
                             target.FileName,
                             target.InstrumentId,
-                            target.InstrumentGroupId).ConfigureAwait(true);
+                            target.InstrumentGroupId,
+                            target.InstrumentName,
+                            target.LinkedInstrumentIds).ConfigureAwait(true);
                     }
                 }
 
@@ -224,7 +267,15 @@ namespace MusikArchivApp
 
             try
             {
-                await sheetRepository.UpdateAssignmentAsync(selected.Id, option.InstrumentId, option.InstrumentGroupId)
+                var linkedIds = option.InstrumentId.HasValue
+                    ? new[] { option.InstrumentId.Value }
+                    : Array.Empty<long>();
+                await sheetRepository.UpdateAssignmentAsync(
+                        selected.Id,
+                        option.InstrumentId,
+                        option.InstrumentGroupId,
+                        option.InstrumentId.HasValue ? option.Label : null,
+                        linkedIds)
                     .ConfigureAwait(true);
                 await ReloadFilesAsync().ConfigureAwait(true);
                 FilesListBox.SelectedItem = files.FirstOrDefault(f => f.Id == selected.Id);
@@ -250,6 +301,17 @@ namespace MusikArchivApp
 
         private void SelectAssignmentForFile(SheetFile file)
         {
+            if (file.IsCombinedSheet)
+            {
+                CombinedAssignmentText.Visibility = Visibility.Visible;
+                CombinedAssignmentText.Text = $"Doppelnote: {file.AssignmentDisplay}";
+                AssignmentComboBox.SelectedItem = null;
+                return;
+            }
+
+            CombinedAssignmentText.Visibility = Visibility.Collapsed;
+            CombinedAssignmentText.Text = string.Empty;
+
             SheetAssignmentOption? match;
             if (file.InstrumentId.HasValue)
             {

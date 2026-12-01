@@ -35,10 +35,21 @@
                 </StackPanel>
             </StackPanel>
 
-            <ListBox x:Name="FilesListBox" DisplayMemberPath="FileName" SelectionChanged="FilesListBox_SelectionChanged"/>
+            <ListBox x:Name="FilesListBox" SelectionChanged="FilesListBox_SelectionChanged">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="0,2">
+                            <TextBlock Text="{Binding FileName}" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding AssignmentDisplay}" Foreground="#666666" FontSize="11"/>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
 
             <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
                 <TextBlock Text="Zuweisung" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                <TextBlock x:Name="CombinedAssignmentText" Visibility="Collapsed"
+                           TextWrapping="Wrap" Foreground="#555555" Margin="0,0,0,6" FontSize="11"/>
                 <ComboBox x:Name="AssignmentComboBox" DisplayMemberPath="Label" Margin="0,0,0,8"/>
                 <Button Content="Zuweisung speichern" Click="SaveAssignmentButton_Click"/>
             </StackPanel>

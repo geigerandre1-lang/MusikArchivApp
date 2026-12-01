@@ -182,7 +182,8 @@ ORDER BY p.id";
             {
                 command.CommandText = @"
 SELECT sf.sync_uid, p.sync_uid, sf.file_name, sf.content_type, sf.content_hash, sf.file_data,
-       sf.instrument_id, i.name, sf.instrument_group_id, sf.sort_order, sf.updated_at
+       sf.instrument_id, COALESCE(NULLIF(sf.instrument_name, ''), i.name), sf.instrument_group_id,
+       sf.sort_order, sf.updated_at
 FROM sheet_files sf
 INNER JOIN pieces p ON p.id = sf.piece_id
 LEFT JOIN instruments i ON i.id = sf.instrument_id
@@ -420,10 +421,37 @@ SELECT last_insert_rowid();";
             SheetSyncDto dto)
         {
             var bytes = Convert.FromBase64String(dto.ContentBase64);
+            var linkedInstrumentIds = new List<long>();
             long? instrumentId = null;
-            if (!string.IsNullOrWhiteSpace(dto.InstrumentName))
+            string? instrumentName = string.IsNullOrWhiteSpace(dto.InstrumentName) ? null : dto.InstrumentName.Trim();
+
+            if (!string.IsNullOrWhiteSpace(instrumentName))
             {
-                instrumentId = await ResolveInstrumentIdAsync(connection, transaction, dto.InstrumentName).ConfigureAwait(false);
+                var parts = instrumentName
+                    .Split(new[] { " + ", "+" }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                foreach (var part in parts)
+                {
+                    var resolved = await ResolveInstrumentIdAsync(connection, transaction, part).ConfigureAwait(false);
+                    if (resolved.HasValue)
+                    {
+                        linkedInstrumentIds.Add(resolved.Value);
+                    }
+                }
+
+                if (linkedInstrumentIds.Count == 1 && parts.Length == 1)
+                {
+                    instrumentId = linkedInstrumentIds[0];
+                }
+                else if (linkedInstrumentIds.Count > 1)
+                {
+                    instrumentId = null;
+                }
+                else
+                {
+                    // Exact single-name resolve for non-combined labels.
+                    instrumentId = await ResolveInstrumentIdAsync(connection, transaction, instrumentName)
+                        .ConfigureAwait(false);
+                }
             }
 
             using var exists = connection.CreateCommand();
@@ -464,13 +492,16 @@ SELECT last_insert_rowid();";
 UPDATE sheet_files SET
  sync_uid = $syncUid,
  piece_id = $pieceId, file_name = $fileName, stored_path = '', instrument_id = $instrumentId,
- instrument_group_id = $instrumentGroupId, sort_order = $sortOrder, file_data = $fileData,
- content_type = $contentType, content_hash = $contentHash, updated_at = $updatedAt, uploaded_at = $uploadedAt
+ instrument_group_id = $instrumentGroupId, instrument_name = $instrumentName, sort_order = $sortOrder,
+ file_data = $fileData, content_type = $contentType, content_hash = $contentHash, updated_at = $updatedAt,
+ uploaded_at = $uploadedAt
 WHERE id = $id AND (updated_at IS NULL OR updated_at <= $updatedAt OR sync_uid IS NULL OR sync_uid = '' OR sync_uid = $syncUid)";
                 update.Parameters.AddWithValue("$id", existingId.Value);
                 update.Parameters.AddWithValue("$syncUid", dto.SyncUid);
-                BindSheetSync(update, pieceId, dto, bytes, instrumentId);
+                BindSheetSync(update, pieceId, dto, bytes, instrumentId, instrumentName);
                 await update.ExecuteNonQueryAsync().ConfigureAwait(false);
+                await ReplaceSheetFileInstrumentsAsync(connection, transaction, existingId.Value, linkedInstrumentIds)
+                    .ConfigureAwait(false);
                 return;
             }
 
@@ -478,14 +509,20 @@ WHERE id = $id AND (updated_at IS NULL OR updated_at <= $updatedAt OR sync_uid I
             insert.Transaction = transaction;
             insert.CommandText = @"
 INSERT INTO sheet_files (
- sync_uid, piece_id, file_name, stored_path, instrument_id, instrument_group_id, sort_order,
+ sync_uid, piece_id, file_name, stored_path, instrument_id, instrument_group_id, instrument_name, sort_order,
  uploaded_at, file_data, content_type, content_hash, updated_at)
 VALUES (
- $syncUid, $pieceId, $fileName, '', $instrumentId, $instrumentGroupId, $sortOrder,
- $uploadedAt, $fileData, $contentType, $contentHash, $updatedAt)";
+ $syncUid, $pieceId, $fileName, '', $instrumentId, $instrumentGroupId, $instrumentName, $sortOrder,
+ $uploadedAt, $fileData, $contentType, $contentHash, $updatedAt);
+SELECT last_insert_rowid();";
             insert.Parameters.AddWithValue("$syncUid", dto.SyncUid);
-            BindSheetSync(insert, pieceId, dto, bytes, instrumentId);
-            await insert.ExecuteNonQueryAsync().ConfigureAwait(false);
+            BindSheetSync(insert, pieceId, dto, bytes, instrumentId, instrumentName);
+            var insertedId = Convert.ToInt64(await insert.ExecuteScalarAsync().ConfigureAwait(false) ?? 0L);
+            if (insertedId > 0)
+            {
+                await ReplaceSheetFileInstrumentsAsync(connection, transaction, insertedId, linkedInstrumentIds)
+                    .ConfigureAwait(false);
+            }
         }
 
         private static void BindPieceSync(SqliteCommand command, PieceSyncDto dto)
@@ -505,18 +542,52 @@ VALUES (
             command.Parameters.AddWithValue("$updatedAt", dto.UpdatedAt.ToString("o"));
         }
 
-        private static void BindSheetSync(SqliteCommand command, long pieceId, SheetSyncDto dto, byte[] bytes, long? instrumentId)
+        private static void BindSheetSync(
+            SqliteCommand command,
+            long pieceId,
+            SheetSyncDto dto,
+            byte[] bytes,
+            long? instrumentId,
+            string? instrumentName)
         {
             command.Parameters.AddWithValue("$pieceId", pieceId);
             command.Parameters.AddWithValue("$fileName", dto.FileName);
             command.Parameters.AddWithValue("$instrumentId", instrumentId.HasValue ? instrumentId.Value : DBNull.Value);
             command.Parameters.AddWithValue("$instrumentGroupId", dto.InstrumentGroupId.HasValue ? dto.InstrumentGroupId.Value : DBNull.Value);
+            command.Parameters.AddWithValue("$instrumentName", string.IsNullOrWhiteSpace(instrumentName) ? DBNull.Value : instrumentName);
             command.Parameters.AddWithValue("$sortOrder", dto.SortOrder);
             command.Parameters.AddWithValue("$uploadedAt", dto.UpdatedAt.ToString("o"));
             command.Parameters.AddWithValue("$fileData", bytes);
             command.Parameters.AddWithValue("$contentType", (object?)dto.ContentType ?? SheetMusicPaths.GetContentType(dto.FileName));
             command.Parameters.AddWithValue("$contentHash", dto.ContentHash);
             command.Parameters.AddWithValue("$updatedAt", dto.UpdatedAt.ToString("o"));
+        }
+
+        private static async Task ReplaceSheetFileInstrumentsAsync(
+            SqliteConnection connection,
+            SqliteTransaction transaction,
+            long sheetFileId,
+            IReadOnlyList<long> instrumentIds)
+        {
+            using (var delete = connection.CreateCommand())
+            {
+                delete.Transaction = transaction;
+                delete.CommandText = "DELETE FROM sheet_file_instruments WHERE sheet_file_id = $sheetFileId";
+                delete.Parameters.AddWithValue("$sheetFileId", sheetFileId);
+                await delete.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            foreach (var instrumentId in instrumentIds.Distinct())
+            {
+                using var insert = connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = @"
+INSERT OR IGNORE INTO sheet_file_instruments (sheet_file_id, instrument_id)
+VALUES ($sheetFileId, $instrumentId)";
+                insert.Parameters.AddWithValue("$sheetFileId", sheetFileId);
+                insert.Parameters.AddWithValue("$instrumentId", instrumentId);
+                await insert.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
         }
 
         private static async Task<long?> ResolveInstrumentIdAsync(

@@ -281,6 +281,11 @@ DELETE FROM instruments WHERE name = $name;";
                     WHERE sf.piece_id = pieces.id
                     AND (
                         sf.instrument_id = $missingScoresInstrument
+                        OR EXISTS (
+                            SELECT 1 FROM sheet_file_instruments sfi
+                            WHERE sfi.sheet_file_id = sf.id
+                              AND sfi.instrument_id = $missingScoresInstrument
+                        )
                         OR sf.instrument_group_id = (
                             SELECT iga.group_id
                             FROM instrument_group_assignments iga

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace MusikArchivApp.Models
@@ -12,6 +13,7 @@ namespace MusikArchivApp.Models
         public long? InstrumentId { get; set; }
         public string? InstrumentName { get; set; }
         public int? InstrumentGroupId { get; set; }
+        public List<long> LinkedInstrumentIds { get; set; } = new();
         public int SortOrder { get; set; }
         public DateTime UploadedAt { get; set; }
         public string? ContentType { get; set; }
@@ -19,11 +21,13 @@ namespace MusikArchivApp.Models
         public DateTime? UpdatedAt { get; set; }
         public bool HasFileData { get; set; }
 
+        public bool IsCombinedSheet => LinkedInstrumentIds.Count > 1;
+
         public string AssignmentDisplay
         {
             get
             {
-                if (InstrumentId.HasValue && !string.IsNullOrWhiteSpace(InstrumentName))
+                if (!string.IsNullOrWhiteSpace(InstrumentName))
                 {
                     return InstrumentName;
                 }

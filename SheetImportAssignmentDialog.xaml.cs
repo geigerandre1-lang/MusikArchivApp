@@ -216,7 +216,9 @@ namespace MusikArchivApp
             }
 
             var combinedLabel = string.Join(" + ", selected.Select(o => o.Instrument.Name));
-            var combinedSuffix = string.Join("+", selected.Select(o => o.Instrument.Name));
+            // Sanitize each name, then join with '+' so Doppelnoten stay readable in the filename.
+            var combinedSuffix = string.Join("+", selected.Select(o =>
+                SheetMusicPaths.SanitizeFileNamePart(o.Instrument.Name, o.Instrument.Name)));
             targets.Add(new SheetImportTarget
             {
                 FileName = SheetMusicPaths.GenerateFileName(piece, combinedSuffix, extension),

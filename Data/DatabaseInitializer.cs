@@ -104,6 +104,7 @@ CREATE TABLE IF NOT EXISTS instrument_group_assignments (
             EnsureCabinetColorColumnMigration(connection);
             EnsureSheetFilesTable(connection);
             EnsureSheetFilesBlobColumns(connection);
+            EnsureSheetFileInstrumentsTable(connection);
             EnsureSyncColumns(connection);
             SyncTombstoneStore.EnsureTable(connection);
             EnsureInstrumentsSeeded(connection);
@@ -140,6 +141,21 @@ CREATE TABLE IF NOT EXISTS sheet_files (
             EnsureColumn(connection, "sheet_files", "content_type", "TEXT");
             EnsureColumn(connection, "sheet_files", "content_hash", "TEXT");
             EnsureColumn(connection, "sheet_files", "updated_at", "TEXT");
+            EnsureColumn(connection, "sheet_files", "instrument_name", "TEXT");
+        }
+
+        private static void EnsureSheetFileInstrumentsTable(SqliteConnection connection)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+CREATE TABLE IF NOT EXISTS sheet_file_instruments (
+    sheet_file_id INTEGER NOT NULL,
+    instrument_id INTEGER NOT NULL,
+    PRIMARY KEY (sheet_file_id, instrument_id),
+    FOREIGN KEY (sheet_file_id) REFERENCES sheet_files(id) ON DELETE CASCADE,
+    FOREIGN KEY (instrument_id) REFERENCES instruments(id)
+);";
+            command.ExecuteNonQuery();
         }
 
         private static void EnsureColumn(SqliteConnection connection, string table, string column, string type)

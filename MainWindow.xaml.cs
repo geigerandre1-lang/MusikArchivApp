@@ -945,9 +945,30 @@ namespace MusikArchivApp
             {
                 var (_, instrumentIds) = await repository.GetPieceWithInstrumentsAsync(piece.Id).ConfigureAwait(false);
                 var instruments = await repository.GetAllInstrumentsAsync().ConfigureAwait(false);
+                var groupAssignments = await repository.GetGroupAssignmentsAsync().ConfigureAwait(false);
+
+                // Unsaved editor selections for the open piece must still be available when assigning notes.
+                var mergedInstrumentIds = instrumentIds.ToHashSet();
                 Application.Current.Dispatcher.Invoke(() =>
                 {
-                    var window = new SheetMusicWindow(piece, sheetMusicRepository, instruments, instrumentIds) { Owner = this };
+                    if (CurrentPiece?.Id == piece.Id)
+                    {
+                        foreach (var selection in Instruments.Where(i => i.IsSelected))
+                        {
+                            mergedInstrumentIds.Add(selection.Instrument.Id);
+                        }
+                    }
+                });
+
+                Application.Current.Dispatcher.Invoke(() =>
+                {
+                    var window = new SheetMusicWindow(
+                        piece,
+                        sheetMusicRepository,
+                        repository,
+                        instruments,
+                        mergedInstrumentIds,
+                        groupAssignments) { Owner = this };
                     window.ShowDialog();
                 });
 
@@ -1418,6 +1439,15 @@ namespace MusikArchivApp
             }
 
             return ok;
+        }
+
+        private void ToggleAllInstruments_Click(object sender, RoutedEventArgs e)
+        {
+            bool anySelected = Instruments.Any(i => i.IsSelected);
+            foreach (var item in Instruments)
+            {
+                item.IsSelected = !anySelected;
+            }
         }
 
         private void ToggleGroup1_Click(object sender, RoutedEventArgs e)

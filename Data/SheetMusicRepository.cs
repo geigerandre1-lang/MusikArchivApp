@@ -28,7 +28,9 @@ namespace MusikArchivApp.Data
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT sf.id, sf.piece_id, sf.file_name, sf.stored_path, sf.instrument_id, sf.instrument_group_id,
-       sf.sort_order, sf.uploaded_at, i.name, sf.content_type, sf.content_hash, sf.updated_at,
+       sf.sort_order, sf.uploaded_at,
+       COALESCE(NULLIF(sf.instrument_name, ''), i.name),
+       sf.content_type, sf.content_hash, sf.updated_at,
        CASE WHEN sf.file_data IS NOT NULL AND length(sf.file_data) > 0 THEN 1 ELSE 0 END
 FROM sheet_files sf
 LEFT JOIN instruments i ON i.id = sf.instrument_id
@@ -40,6 +42,15 @@ ORDER BY sf.sort_order, sf.file_name";
             while (await reader.ReadAsync().ConfigureAwait(false))
             {
                 result.Add(ReadSheetFile(reader));
+            }
+
+            foreach (var file in result)
+            {
+                file.LinkedInstrumentIds = (await GetLinkedInstrumentIdsAsync(connection, file.Id).ConfigureAwait(false)).ToList();
+                if (file.LinkedInstrumentIds.Count == 0 && file.InstrumentId.HasValue)
+                {
+                    file.LinkedInstrumentIds.Add(file.InstrumentId.Value);
+                }
             }
 
             return result;
@@ -89,7 +100,9 @@ ORDER BY sf.sort_order, sf.file_name";
             string sourceFilePath,
             string? targetFileName = null,
             long? instrumentId = null,
-            int? instrumentGroupId = null)
+            int? instrumentGroupId = null,
+            string? instrumentName = null,
+            IEnumerable<long>? linkedInstrumentIds = null)
         {
             var extension = Path.GetExtension(sourceFilePath);
             var fileName = string.IsNullOrWhiteSpace(targetFileName)
@@ -107,6 +120,21 @@ ORDER BY sf.sort_order, sf.file_name";
             var contentType = SheetMusicPaths.GetContentType(fileName);
             var uploadedAt = DateTime.Now;
             var updatedAt = DateTime.UtcNow;
+            var linkedIds = (linkedInstrumentIds ?? Array.Empty<long>())
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
+            if (linkedIds.Count == 0 && instrumentId.HasValue)
+            {
+                linkedIds.Add(instrumentId.Value);
+            }
+
+            // Combined sheets keep a display name and clear the single FK.
+            long? storedInstrumentId = linkedIds.Count > 1 ? null : instrumentId ?? linkedIds.FirstOrDefault();
+            if (storedInstrumentId == 0)
+            {
+                storedInstrumentId = null;
+            }
 
             var pieceTitle = await GetPieceTitleAsync(pieceId).ConfigureAwait(false);
             var storedPath = SheetMusicPaths.BuildRelativeStoredPath(pieceId, pieceTitle, fileName);
@@ -120,17 +148,18 @@ ORDER BY sf.sort_order, sf.file_name";
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT INTO sheet_files (
-    piece_id, file_name, stored_path, instrument_id, instrument_group_id,
+    piece_id, file_name, stored_path, instrument_id, instrument_group_id, instrument_name,
     sort_order, uploaded_at, file_data, content_type, content_hash, updated_at)
 VALUES (
-    $pieceId, $fileName, $storedPath, $instrumentId, $instrumentGroupId,
+    $pieceId, $fileName, $storedPath, $instrumentId, $instrumentGroupId, $instrumentName,
     $sortOrder, $uploadedAt, $fileData, $contentType, $contentHash, $updatedAt);
 SELECT last_insert_rowid();";
             command.Parameters.AddWithValue("$pieceId", pieceId);
             command.Parameters.AddWithValue("$fileName", fileName);
             command.Parameters.AddWithValue("$storedPath", storedPath);
-            command.Parameters.AddWithValue("$instrumentId", instrumentId.HasValue ? instrumentId.Value : DBNull.Value);
+            command.Parameters.AddWithValue("$instrumentId", storedInstrumentId.HasValue ? storedInstrumentId.Value : DBNull.Value);
             command.Parameters.AddWithValue("$instrumentGroupId", instrumentGroupId.HasValue ? instrumentGroupId.Value : DBNull.Value);
+            command.Parameters.AddWithValue("$instrumentName", string.IsNullOrWhiteSpace(instrumentName) ? DBNull.Value : instrumentName);
             command.Parameters.AddWithValue("$sortOrder", await GetNextSortOrderAsync(connection, pieceId).ConfigureAwait(false));
             command.Parameters.AddWithValue("$uploadedAt", uploadedAt.ToString("o"));
             command.Parameters.AddWithValue("$fileData", bytes);
@@ -139,6 +168,7 @@ SELECT last_insert_rowid();";
             command.Parameters.AddWithValue("$updatedAt", updatedAt.ToString("o"));
 
             var id = (long)(await command.ExecuteScalarAsync().ConfigureAwait(false) ?? 0L);
+            await ReplaceLinkedInstrumentsAsync(connection, id, linkedIds).ConfigureAwait(false);
 
             await TouchPieceUpdatedAsync(pieceId).ConfigureAwait(false);
             await LocalChangeTracker.RecordChangeAsync().ConfigureAwait(false);
@@ -149,8 +179,10 @@ SELECT last_insert_rowid();";
                 PieceId = pieceId,
                 FileName = fileName,
                 StoredPath = storedPath,
-                InstrumentId = instrumentId,
+                InstrumentId = storedInstrumentId,
                 InstrumentGroupId = instrumentGroupId,
+                InstrumentName = instrumentName,
+                LinkedInstrumentIds = linkedIds,
                 SortOrder = 0,
                 UploadedAt = uploadedAt,
                 ContentType = contentType,
@@ -160,23 +192,46 @@ SELECT last_insert_rowid();";
             };
         }
 
-        public async Task UpdateAssignmentAsync(long sheetFileId, long? instrumentId, int? instrumentGroupId)
+        public async Task UpdateAssignmentAsync(
+            long sheetFileId,
+            long? instrumentId,
+            int? instrumentGroupId,
+            string? instrumentName = null,
+            IEnumerable<long>? linkedInstrumentIds = null)
         {
             using var connection = new SqliteConnection(connectionString);
             await connection.OpenAsync().ConfigureAwait(false);
+
+            var linkedIds = (linkedInstrumentIds ?? Array.Empty<long>())
+                .Where(id => id > 0)
+                .Distinct()
+                .ToList();
+            if (linkedIds.Count == 0 && instrumentId.HasValue)
+            {
+                linkedIds.Add(instrumentId.Value);
+            }
+
+            long? storedInstrumentId = linkedIds.Count > 1 ? null : instrumentId ?? linkedIds.FirstOrDefault();
+            if (storedInstrumentId == 0)
+            {
+                storedInstrumentId = null;
+            }
 
             using var command = connection.CreateCommand();
             command.CommandText = @"
 UPDATE sheet_files
 SET instrument_id = $instrumentId,
     instrument_group_id = $instrumentGroupId,
+    instrument_name = $instrumentName,
     updated_at = $updatedAt
 WHERE id = $id";
             command.Parameters.AddWithValue("$id", sheetFileId);
-            command.Parameters.AddWithValue("$instrumentId", instrumentId.HasValue ? instrumentId.Value : DBNull.Value);
+            command.Parameters.AddWithValue("$instrumentId", storedInstrumentId.HasValue ? storedInstrumentId.Value : DBNull.Value);
             command.Parameters.AddWithValue("$instrumentGroupId", instrumentGroupId.HasValue ? instrumentGroupId.Value : DBNull.Value);
+            command.Parameters.AddWithValue("$instrumentName", string.IsNullOrWhiteSpace(instrumentName) ? DBNull.Value : instrumentName);
             command.Parameters.AddWithValue("$updatedAt", DateTime.UtcNow.ToString("o"));
             await command.ExecuteNonQueryAsync().ConfigureAwait(false);
+            await ReplaceLinkedInstrumentsAsync(connection, sheetFileId, linkedIds).ConfigureAwait(false);
             await TouchPieceUpdatedAsync(await GetPieceIdForSheetAsync(connection, sheetFileId).ConfigureAwait(false))
                 .ConfigureAwait(false);
             await LocalChangeTracker.RecordChangeAsync().ConfigureAwait(false);
@@ -333,6 +388,51 @@ WHERE id = $id";
             command.Parameters.AddWithValue("$pieceId", pieceId);
             var value = await command.ExecuteScalarAsync().ConfigureAwait(false);
             return Convert.ToInt32(value ?? 0);
+        }
+
+        private static async Task ReplaceLinkedInstrumentsAsync(
+            SqliteConnection connection,
+            long sheetFileId,
+            IReadOnlyList<long> instrumentIds)
+        {
+            using (var delete = connection.CreateCommand())
+            {
+                delete.CommandText = "DELETE FROM sheet_file_instruments WHERE sheet_file_id = $sheetFileId";
+                delete.Parameters.AddWithValue("$sheetFileId", sheetFileId);
+                await delete.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            foreach (var instrumentId in instrumentIds)
+            {
+                using var insert = connection.CreateCommand();
+                insert.CommandText = @"
+INSERT OR IGNORE INTO sheet_file_instruments (sheet_file_id, instrument_id)
+VALUES ($sheetFileId, $instrumentId)";
+                insert.Parameters.AddWithValue("$sheetFileId", sheetFileId);
+                insert.Parameters.AddWithValue("$instrumentId", instrumentId);
+                await insert.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+        }
+
+        private static async Task<IReadOnlyList<long>> GetLinkedInstrumentIdsAsync(
+            SqliteConnection connection,
+            long sheetFileId)
+        {
+            var result = new List<long>();
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+SELECT instrument_id
+FROM sheet_file_instruments
+WHERE sheet_file_id = $sheetFileId
+ORDER BY instrument_id";
+            command.Parameters.AddWithValue("$sheetFileId", sheetFileId);
+            using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
+            while (await reader.ReadAsync().ConfigureAwait(false))
+            {
+                result.Add(reader.GetInt64(0));
+            }
+
+            return result;
         }
 
         private static SheetFile ReadSheetFile(SqliteDataReader reader)

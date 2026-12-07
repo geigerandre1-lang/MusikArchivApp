@@ -9,6 +9,15 @@ Alle nennenswerten Änderungen. Die Versionsnummer steht in `MusikArchivApp.cspr
 
 Portable ZIP: `MusikArchivApp-portable-win-x64-v*.zip` — entpacken und `MusikArchivApp.exe` starten, kein Setup. Den Ordner `data/` nicht aus einem fremden ZIP übernehmen.
 
+## [1.1.5] - 2026-12-07
+
+### Neu
+
+- Stückeditor und Detailbearbeitung: Schaltfläche **Alle Instrumente an/aus** (zusätzlich zu Alle/Keine pro Gruppe).
+- Digitale Noten: Instrumentenliste kommt aus dem vollständigen Katalog (inkl. neu angelegter Instrumente), ohne Neu-Anlegen.
+- Doppelnoten: Mehrfachauswahl speichert eine kombinierte Notendatei statt mehrerer Kopien.
+- Dateinamen digitaler Noten: Format `Name_Arrangeur_Instrument` mit Umlaut-/Sonderzeichen-Bereinigung.
+
 ## [1.1.4] - 2026-08-27
 
 ### Neu

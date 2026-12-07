@@ -4,7 +4,7 @@ namespace MusikArchivApp.Data
 {
     public static class AppVersion
     {
-        public const string Value = "1.1.4";
+        public const string Value = "1.1.5";
 
         public static string Current
         {
